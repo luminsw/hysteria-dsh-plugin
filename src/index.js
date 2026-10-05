@@ -374,7 +374,9 @@ export function apply(ctx, config) {
   // ---------- DSH 设置页卡片数据源：只读 status-ui（仅回环 webServer、免鉴权）----------
   const webServer = ctx.get("webServer");
   const statusUiHandler = async (req, res) => {
-    const st = await proxy.status();
+    // waitMs：卡片最多等 2s（网络项有 60s/10s 缓存，稳态是毫秒级）；超时先给旧值，
+    // 探测在后台继续 —— 单线程 DSH 里同步探测（旧版 spawnSync curl）会把整个界面冻住。
+    const st = await proxy.status({ waitMs: 2000 });
     st.autoproxy = autoProxy?.state() ?? null;
     const body = JSON.stringify({
       ok: st.ok,

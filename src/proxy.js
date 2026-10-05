@@ -255,31 +255,124 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
   }
 
   /**
-   * 本机出口 IP（直连，多端点依次回退）。
+   * 出口 IP 回显端点（按实测延迟排序：国内可达的排前面，境外的兜底）。
    *
    * 原先只用 https://ifconfig.me 单点：国内网络下该站点时常超时/被挡，一旦探测失败，
    * 整个「出口 IP 对比 / 阿里云安全组修复」就直接报"无法获取本机出口 IP"而无法进行
    * （本次出口 IP 变化要修安全组时正是这样失败的）。改为多个回显端点依次尝试，
    * 任一成功即返回；端点覆盖国内可达的（3322/ipip/cip）与境外的（ipify/ipinfo/ifconfig）。
+   *
+   * 顺序很重要：实测 ifconfig.me 要 1.2s，而 3322 只要 0.12s —— 原来把它排第一，
+   * 每次 status 都要白等 1.2s（再叠加 spawnSync 阻塞整个 DSH）。
    */
   const EGRESS_IP_ENDPOINTS = [
-    "https://ifconfig.me/ip",
     "http://members.3322.org/dyndns/getip",
     "https://myip.ipip.net",
+    "https://cip.cc",
     "https://api.ipify.org",
     "https://ipinfo.io/ip",
-    "https://cip.cc",
+    "https://ifconfig.me/ip",
   ];
 
-  function egressIp() {
+  /** 出口 IP / 连通性缓存与 TTL：状态卡片刷新时不再每次打网络。 */
+  const EGRESS_TTL_MS = 60_000;
+  const CONNECT_TTL_MS = 10_000;
+  const TIMEOUT_SENTINEL = Symbol("probe-timeout");
+  let egressCache = { at: 0, value: null, inflight: null };
+  let proxiedEgressCache = { at: 0, value: null, inflight: null };
+  let connectCache = { at: 0, value: null, inflight: null };
+
+  /** 异步 curl（不阻塞事件循环；spawnSync 会把整个 DSH 冻住）。 */
+  function curlAsync(args, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        resolve(v);
+      };
+      let child;
+      try {
+        child = spawn("curl", args, { stdio: ["ignore", "pipe", "pipe"] });
+      } catch (e) {
+        return done({ ok: false, stdout: "", stderr: String(e?.message ?? e) });
+      }
+      let stdout = "";
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          /* noop */
+        }
+        done({ ok: false, stdout, stderr: "timeout" });
+      }, timeoutMs);
+      child.stdout?.on("data", (d) => {
+        stdout += d.toString();
+      });
+      child.stderr?.on("data", () => {
+        /* 丢弃：只需要 stdout */
+      });
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        done({ ok: false, stdout, stderr: String(e?.message ?? e) });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        done({ ok: code === 0, stdout, stderr: "" });
+      });
+    });
+  }
+
+  /**
+   * 带 TTL 的异步探测（stale-while-revalidate）：
+   *  - 新鲜期内直接返回缓存值（0ms）；
+   *  - 过期时启动/复用一次刷新：waitMs 未给 → 等结果；给了 → 最多等这么久，
+   *    超时先返回旧值（首轮无旧值时为 null），刷新在后台继续。
+   */
+  async function cachedProbe(cache, ttlMs, probe, waitMs) {
+    if (cache.at && Date.now() - cache.at < ttlMs) return cache.value;
+    if (!cache.inflight) {
+      cache.inflight = Promise.resolve()
+        .then(probe)
+        .then((v) => {
+          cache.value = v;
+          cache.at = Date.now();
+          return v;
+        })
+        .catch(() => cache.value)
+        .finally(() => {
+          cache.inflight = null;
+        });
+    }
+    if (waitMs === undefined) return cache.inflight;
+    let timerId;
+    const timer = new Promise((resolve) => {
+      timerId = setTimeout(() => resolve(TIMEOUT_SENTINEL), waitMs);
+      timerId.unref?.();
+    });
+    try {
+      const r = await Promise.race([cache.inflight, timer]);
+      return r === TIMEOUT_SENTINEL ? cache.value : r;
+    } finally {
+      clearTimeout(timerId);
+    }
+  }
+
+  /** 本机出口 IP（多端点串行回退，异步 + 60s 缓存）。 */
+  async function egressIpProbe() {
     for (const url of EGRESS_IP_ENDPOINTS) {
-      const r = spawnSync("curl", ["-s", "--max-time", "8", url], { encoding: "utf8", timeout: 10_000 });
-      if (r.status !== 0 || !r.stdout) continue;
+      const r = await curlAsync(["-s", "--max-time", "8", url], 10_000);
+      if (!r.ok || !r.stdout) continue;
       // 部分端点返回整段文本（如 ipip 的"当前 IP：1.2.3.4 来自于：…"、cip.cc 的多行），取其中第一个 IPv4
       const m = r.stdout.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/);
       if (m && ipv4ToInt(m[1]) != null) return m[1];
     }
     return null;
+  }
+
+  /** 本机出口 IP（带缓存；opts.waitMs 见 cachedProbe）。 */
+  function egressIp(opts = {}) {
+    return cachedProbe(egressCache, EGRESS_TTL_MS, egressIpProbe, opts.waitMs);
   }
 
   /** IPv4 字符串 → 32 位整数（非法返回 null）。 */
@@ -292,34 +385,42 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
   }
 
   /** 经代理的出口 IP（验证代理出口；走 auth 端口带凭据）。同样多端点回退。 */
-  function proxiedEgressIp() {
+  async function proxiedEgressIpProbe() {
     const c = creds();
     const proxyUrl = `http://${c.name}:${c.pass}@127.0.0.1:${authPort}`;
     for (const url of EGRESS_IP_ENDPOINTS) {
-      const r = spawnSync("curl", ["-s", "--max-time", "12", "-x", proxyUrl, url], { encoding: "utf8", timeout: 14_000 });
-      if (r.status !== 0 || !r.stdout) continue;
+      const r = await curlAsync(["-s", "--max-time", "12", "-x", proxyUrl, url], 14_000);
+      if (!r.ok || !r.stdout) continue;
       const m = r.stdout.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/);
       if (m && ipv4ToInt(m[1]) != null) return m[1];
     }
     return null;
   }
 
+  /** 经代理的出口 IP（带缓存）。 */
+  function proxiedEgressIp(opts = {}) {
+    return cachedProbe(proxiedEgressCache, EGRESS_TTL_MS, proxiedEgressIpProbe, opts.waitMs);
+  }
+
   /** 当前状态总览：进程 / 端口 / 连通性 / 出口 IP。 */
-  async function status() {
+  async function status(opts = {}) {
     const hPids = findHysteriaPids(home);
     const aPids = findAuthProxyPids(home);
     const httpUp = portListening(httpPort);
     const socksUp = portListening(socksPort);
     const authUp = portListening(authPort);
-    const connected = await check();
+    // 网络项走缓存（TTL + 后台刷新），卡片轮询不会每次都打网络
+    const egress = await egressIp({ waitMs: opts.waitMs });
+    const connected = await check({ waitMs: opts.waitMs });
+    const proxied = connected ? await proxiedEgressIp({ waitMs: opts.waitMs }) : null;
     return {
       ok: hPids.length > 0,
       hysteria: { running: hPids.length > 0, pids: hPids },
       authProxy: { running: aPids.length > 0, pids: aPids },
       ports: { http: httpUp, socks: socksUp, auth: authUp },
       connected,
-      egressIp: egressIp(),
-      proxyEgressIp: connected ? proxiedEgressIp() : null,
+      egressIp: egress,
+      proxyEgressIp: proxied,
       creds: { ...creds(), pass: "****" },
       home: homeDir,
       listen: listenAddr(),
@@ -328,8 +429,8 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
     };
   }
 
-  /** 连通性检测：优先经 auth 端口（带 Basic Auth），未监听时回退直连 hysteria HTTP 端口。 */
-  async function check() {
+  /** 连通性检测（异步 + 10s 缓存）：优先经 auth 端口（带 Basic Auth），未监听时回退直连 hysteria HTTP 端口。 */
+  async function checkProbe() {
     const c = creds();
     const attempts = [];
     if (portListening(authPort)) {
@@ -338,12 +439,17 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
     attempts.push(`http://127.0.0.1:${httpPort}`);
     for (const proxyUrl of attempts) {
       const args = ["-sS", "-o", isWin ? "NUL" : "/dev/null", "-w", "%{http_code}", "-x", proxyUrl, "--max-time", "10", checkUrl];
-      const r = spawnSync("curl", args, { encoding: "utf8", timeout: CHECK_TIMEOUT_MS });
-      if (r.status !== 0) continue;
+      const r = await curlAsync(args, CHECK_TIMEOUT_MS);
+      if (!r.ok) continue;
       const code = Number(r.stdout.trim());
       if (code === 204 || (code >= 200 && code < 400)) return true;
     }
     return false;
+  }
+
+  /** 连通性（带缓存）。 */
+  function check(opts = {}) {
+    return cachedProbe(connectCache, CONNECT_TTL_MS, checkProbe, opts.waitMs);
   }
 
   /** 启动 hysteria + auth-proxy（幂等）。返回启动详情。 */
@@ -470,9 +576,9 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
     ];
     const cli = sg.cli || "aliyun";
 
-    // 1) 当前出口 IP
-    const ip = egressIp();
-    if (!ip) return { ok: false, error: "无法获取本机出口 IP（ifconfig.me 不可达）" };
+    // 1) 当前出口 IP（带 60s 缓存；宽带重拨后缓存最多滞后 1 分钟，不影响修复判定）
+    const ip = await egressIp();
+    if (!ip) return { ok: false, error: "无法获取本机出口 IP（所有回显端点均不可达）" };
 
     // 2) 查询安全组现有规则（只读）
     const q = spawnSync(
