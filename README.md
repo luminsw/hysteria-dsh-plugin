@@ -26,13 +26,20 @@
 # 本机检出（开发）或 GitHub
 dsh plugin --profile web add /home/lumin/src/mdyj/hysteria-dsh-plugin
 # 或 dsh plugin --profile web add github:luminsw/hysteria-dsh-plugin
-# 配置覆盖（可选，默认即可用）：
+# 配置覆盖（可选；前提是宿主机已安装 hysteria 且已配置 server/serverAuth，否则 proxy_start 会明确报错）：
 #   ~/.dsh/profiles/web/cordis.patch.yml → id: dsh-hysteria-proxy → config: { home, hysteriaBin, server | serverEnv, serverAuth | serverAuthEnv, listen, httpPort, socksPort, authPort, authUser, authPass, checkUrl }
 #   server/serverAuth 支持环境变量传值：填 serverEnv: 'HYSTERIA_SERVER' / serverAuthEnv: 'HYSTERIA_SERVER_AUTH'（变量名），
 #   启动 DSH 前 export 即可，密码不落配置文件。
 ```
 
 改代码后重启 DSH 生效：`pkill -f "dsh web"; npx @deepseek-ai/dsh web`（或 `bh_dsh_restart`）。
+
+## 不想手动准备环境？
+
+把 [`docs/setup-prompt.md`](docs/setup-prompt.md) 整段复制给你的 agent（OpenClaw / Claude Code / Codex 等），
+由它在本机完成“探测环境 → 收集服务器信息 → 生成 `config.yaml` → 定位/安装二进制 → 启动验证”的全过程；
+需要手填配置时，用 [`docs/config.template.yaml`](docs/config.template.yaml) 作蓝本（替换所有 `TODO:` 后另存为 `config.yaml`）。
+提示词包含密钥不回显、仅从官方 release 下载并核对 SHA256、下载须经用户明确同意等安全约束，且不创建系统自启动项。
 
 ## 提供的工具（agent 直接调用）
 
@@ -92,7 +99,7 @@ export ALL_PROXY=socks5://127.0.0.1:1080
 
 - DeepSeek Harness（`@deepseek-ai/cordis` / `@deepseek-ai/dsh-tools`）
 - 宿主机：`hysteria`（PATH 或配置绝对路径）、`curl`（连通性检测）
-- 代理目录：`config.yaml`（hysteria2 客户端配置）——**缺失时插件按 `server`/`serverAuth` 参数自动生成，无需手写**
+- 代理目录：`config.yaml`（hysteria2 客户端配置）——**仅在“文件缺失且已配置 `server`/`serverAuth`”时由插件按固定模板生成**；未配置 server 时插件会直接报错，不会凭空生成。hysteria 二进制仍需用户自备（PATH 或 `hysteriaBin` 绝对路径），插件不负责下载。
 - 带鉴权转发层为**内置 Node 实现**，不需要 python
 
 ## 出口 IP 变化自动修复（阿里云安全组，可选）

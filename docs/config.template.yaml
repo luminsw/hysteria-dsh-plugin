@@ -1,0 +1,69 @@
+# =============================================================================
+# hysteria2 客户端配置模板（hysteria-dsh-plugin）
+#
+# 使用前必读：
+#   1. 把本文件中所有形如 "TODO: ..." 的占位符替换成真实值；
+#   2. 替换完成后，另存为 config.yaml（不要直接修改本模板文件）；
+#   3. 保留这个注释头，方便回滚和排错。
+#
+# 占位符策略：TODO 值都写成带引号的字符串，所以本模板即使未替换也能被 YAML 解析；
+# 但 hysteria 启动时会因取值非法/类型不符而明确报错，而不是静默连到错误配置。
+# 因此“能解析”不等于“能运行”，务必替换完所有 TODO。
+#
+# 与本插件的关系：
+#   - 插件默认读取 home 下的 config.yaml（home 默认 ~/.hysteria，可在插件配置中覆盖，例如 ~/myhysteria）；
+#   - 插件用 `hysteria client -c <home>/config.yaml` 启动，默认 hysteriaBin 为裸名 `hysteria`（需在 PATH），
+#     建议改为二进制绝对路径；
+#   - 7891 的 Basic Auth 由插件内置 Node auth-proxy 提供，不在本文件配置；
+#     如需鉴权，在插件配置里设 authUser / authPass（留空则回退读取旧 auth-proxy.py；两者都没有时仅回环放行）。
+# =============================================================================
+
+# 服务器地址与端口（hysteria2 服务端监听地址，形如 host:port）
+server: "TODO: host:port"
+
+# 服务端 auth 密钥/密码。推荐通过环境变量提供（插件默认 serverAuthEnv=HYSTERIA_SERVER_AUTH），
+# 避免把密码写进文件；若写在文件里，务必保证 config.yaml 仅当前用户可读。
+auth: "TODO: server-auth-secret"
+
+tls:
+  # 是否跳过证书校验：
+  #   true  = 不校验证书，适合自签证书或临时排障，但存在中间人风险；
+  #   false = 校验证书，需要服务端证书可被本机信任（自签时配合下方 ca）。
+  # 必填决策项：把下面字符串改成 true 或 false（不带引号）。
+  insecure: "TODO: true 或 false"
+
+  # 可选：服务端证书域名与连接地址不一致时填写 SNI。
+  # sni: example.com
+
+  # 可选：insecure=false 且使用自签 CA 时，提供 CA 证书路径（绝对路径）。
+  # ca: /path/to/ca.pem
+
+# 本机 HTTP 代理监听地址与端口。插件默认 httpPort=7890；只建议监听 127.0.0.1。
+# 若端口被占用，改这里并同步修改插件配置的 httpPort。
+http:
+  listen: 127.0.0.1:7890
+
+# 本机 SOCKS5 监听地址与端口。插件默认 socksPort=1080。
+socks5:
+  listen: 127.0.0.1:1080
+
+# 与服务端限速匹配的带宽声明（可按实际线路/服务端限制调整）。
+bandwidth:
+  up: 50 mbps      # TODO: 按服务端允许的上行带宽调整
+  down: 100 mbps   # TODO: 按服务端允许的下行带宽调整
+
+# -----------------------------------------------------------------------------
+# 可选 QUIC 调优：插件“自动生成 config.yaml”的模板不包含这一段；
+# 现有手工配置里可能有，插件不会删除它。需要时再取消注释并按网络情况调整。
+# -----------------------------------------------------------------------------
+# quic:
+#   initStreamReceiveWindow: 16777216
+#   maxStreamReceiveWindow: 16777216
+#   initConnReceiveWindow: 33554432
+#   maxConnReceiveWindow: 33554432
+#   maxIdleTimeout: 60s
+#   keepAlivePeriod: 15s
+#   disablePathMTUDiscovery: true
+
+# 说明：插件支持的其它端口/鉴权项（httpPort、socksPort、authPort、authUser、authPass、listen）
+# 属于插件配置，不属于本文件；修改端口时两处要一致，避免 7891 转发到错误的上游。
