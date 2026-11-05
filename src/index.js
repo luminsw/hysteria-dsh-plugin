@@ -150,8 +150,10 @@ export function apply(ctx, config) {
         return;
       }
       const r = await proxy.start();
-      if (r.ok) {
-        console.log("[hysteria] 代理守护：检测到代理离线，已自动拉起");
+      if (r.ok && !r.error) {
+        // 只在真的启动了进程时提示一次；已在运行不再重复打印，避免每 30s 刷同一条日志
+        if (r.started.length) console.log("[hysteria] 代理守护：检测到代理离线，已自动拉起");
+        else if (keepWasDown) console.log("[hysteria] 代理守护：代理已恢复在线");
         keepWasDown = false;
       } else if (!keepWasDown) {
         console.log(`[hysteria] 代理守护：检测到代理离线，自动拉起失败：${r.error || "未知"}（将自动重试）`);

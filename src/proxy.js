@@ -122,8 +122,15 @@ function findHysteriaPids(home) {
 }
 
 /** 按命令行特征找 auth-proxy 进程（兼容内置 Node authproxy.js 与旧 python3 auth-proxy.py；同样防自匹配）。 */
-function findAuthProxyPids(home) {
-  if (isWin) return pidsFromPidFile(expandHome(home), "auth-proxy.pid", /^node(\.exe)?$/i);
+function findAuthProxyPids(home, authPort) {
+  if (isWin) {
+    const pids = pidsFromPidFile(expandHome(home), "auth-proxy.pid", /^node(\.exe)?$/i);
+    if (pids.length) return pids;
+    // pid 文件可能被一次失败的 spawn 覆盖（真实 auth-proxy 仍占着端口）：按监听端口兜底，
+    // 否则会误判离线并每轮重新 spawn，反复 EADDRINUSE 且日志刷屏。
+    const pid = pidListeningOnPort(authPort, /^node(\.exe)?$/i);
+    return pid ? [pid] : [];
+  }
   const r = spawnSync("pgrep", ["-f", "[a]uthproxy\\.js|[p]ython3 .*[a]uth-proxy\\.py"], { encoding: "utf8" });
   if (r.status !== 0) return [];
   return r.stdout.split("\n").map((s) => s.trim()).filter(Boolean).map(Number);
@@ -149,6 +156,23 @@ function portListening(port) {
   } catch {
     return false;
   }
+}
+
+/** Windows：按监听端口反查进程 PID（netstat -ano），并核对镜像名，供 pid 文件失效时兜底。 */
+function pidListeningOnPort(port, expectImage) {
+  if (!port) return null;
+  const r = spawnSync("netstat", ["-ano", "-p", "tcp"], { encoding: "utf8" });
+  if (r.status !== 0) return null;
+  for (const raw of r.stdout.split("\n")) {
+    const line = raw.trim();
+    if (!line.includes("LISTENING")) continue;
+    const parts = line.split(/\s+/);
+    const local = parts[1] || "";
+    const pid = Number(parts[parts.length - 1]);
+    if (!local.endsWith(`:${port}`) || !Number.isInteger(pid) || pid <= 0) continue;
+    return isAlive(pid, expectImage) ? pid : null;
+  }
+  return null;
 }
 
 function killPids(pids, label) {
@@ -405,7 +429,7 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
   /** 当前状态总览：进程 / 端口 / 连通性 / 出口 IP。 */
   async function status(opts = {}) {
     const hPids = findHysteriaPids(home);
-    const aPids = findAuthProxyPids(home);
+    const aPids = findAuthProxyPids(home, authPort);
     const httpUp = portListening(httpPort);
     const socksUp = portListening(socksPort);
     const authUp = portListening(authPort);
@@ -489,7 +513,7 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
     }
 
     // 2) 内置 Node auth-proxy（Basic Auth 转发代理，替代 python3 auth-proxy.py，零 python 依赖）
-    if (!findAuthProxyPids(home).length) {
+    if (!findAuthProxyPids(home, authPort).length) {
       const c = creds();
       const authProxyScript = fileURLToPath(new URL("./authproxy.js", import.meta.url));
       const child = spawn(
@@ -539,7 +563,7 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
   /** 停止 hysteria + auth-proxy（幂等）。 */
   async function stop() {
     const hPids = findHysteriaPids(home);
-    const aPids = findAuthProxyPids(home);
+    const aPids = findAuthProxyPids(home, authPort);
     killPids(aPids, "auth-proxy");
     killPids(hPids, "hysteria");
     const st = await status();
@@ -663,7 +687,7 @@ export function createProxyOps(getConfigOrObj, deps = {}) {
   function alive() {
     return {
       hysteria: findHysteriaPids(home).length > 0,
-      authProxy: findAuthProxyPids(home).length > 0,
+      authProxy: findAuthProxyPids(home, authPort).length > 0,
     };
   }
 
