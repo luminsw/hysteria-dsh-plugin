@@ -145,6 +145,12 @@ function portListening(port) {
     const re = new RegExp(`:${port}\\s`);
     return r.stdout.split("\n").some((l) => re.test(l) && l.includes("LISTENING"));
   }
+  // macOS 既没有 ss 也没有 /proc/net/tcp，用系统自带的 lsof（/usr/sbin/lsof，
+  // GUI 进程的 PATH 里也有）。不加这条分支时状态卡片会永远报"端口未监听"。
+  if (process.platform === "darwin") {
+    const r = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN"], { encoding: "utf8" });
+    return r.status === 0 && r.stdout.trim().length > 0;
+  }
   // POSIX：优先 ss（iproute2）；缺失（Alpine 等精简系统）回退 /proc/net/tcp（Linux 必有）
   const r = spawnSync("ss", ["-tln"], { encoding: "utf8" });
   if (r.status === 0) return r.stdout.split("\n").some((l) => l.includes(`:${port}`));
