@@ -32,6 +32,15 @@ dsh plugin --profile web add /home/lumin/src/mdyj/hysteria-dsh-plugin
 #   启动 DSH 前 export 即可，密码不落配置文件。
 ```
 
+> ⚠️ **本地路径 / `link:` 安装不会自动装本包依赖**（pnpm 只装 profile 自己的依赖）：装完要到
+> 插件仓库里执行一次 `pnpm install`，否则插件加载失败、DSH 日志报
+> `Cannot find package '@deepseek-ai/schemastery'`。`github:` 安装由 pnpm 拉取并安装依赖，不需要这步。
+> 仓库已提交 `pnpm-lock.yaml`，可复现当时的依赖版本。
+
+> macOS 桌面版：profile 名是 `desktop`（`dsh plugin --profile desktop add …`），且
+> `hysteriaBin` 要写绝对路径（如 `$HOME/homebrew/bin/hysteria`）——GUI 进程的 PATH 里没有 Homebrew。
+> 装了插件后改了 `package.json`/bundles/config 都要重启 DSH 才生效（不会热加载）。
+
 改代码后重启 DSH 生效：`pkill -f "dsh web"; npx @deepseek-ai/dsh web`（或 `bh_dsh_restart`）。
 
 ## 不想手动准备环境？
