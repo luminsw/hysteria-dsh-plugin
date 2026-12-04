@@ -50,6 +50,22 @@ dsh plugin --profile web add /home/lumin/src/mdyj/hysteria-dsh-plugin
 需要手填配置时，用 [`docs/config.template.yaml`](docs/config.template.yaml) 作蓝本（替换所有 `TODO:` 后另存为 `config.yaml`）。
 提示词包含密钥不回显、仅从官方 release 下载并核对 SHA256、下载须经用户明确同意等安全约束，且不创建系统自启动项。
 
+### macOS：一键开关系统代理（Safari / 其它 App）
+
+Safari 没有独立代理设置，跟随系统代理。仓库带了一个小脚本做开关（只改当前有默认路由的那个
+网络服务，自动加忽略列表，避免把 127.0.0.1 / 局域网塞进代理，不需要 sudo）：
+
+```bash
+cp scripts/proxy-system.sh ~/.local/bin/proxy && chmod +x ~/.local/bin/proxy
+proxy on        # 开系统代理（隧道没跑会先拉起）→ 浏览器走 8.216.46.73 之类的出口
+proxy off       # 关系统代理（隧道保持）
+proxy status    # 各网络服务代理状态 + 隧道 + 直连/代理出口 IP
+proxy test      # 只对比出口 IP
+proxy tunnel stop   # 连隧道一起停
+```
+
+> 实测：GitHub release-assets 直连 ~11KB/s、走代理 ~590KB/s；普通网站差异不大。
+> 用完记得 `proxy off`——系统级代理一开，所有 App（含 DSH、浏览器）都走隧道。
 ## 提供的工具（agent 直接调用）
 
 | 工具 | 用途 | 只读 |
