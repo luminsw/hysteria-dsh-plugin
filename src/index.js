@@ -396,7 +396,7 @@ export function apply(ctx, config) {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(body);
   };
-  const disposeStatusUi = webServer?.register({ kind: "exact", path: "/dsh-bridge/proxy/status-ui", handler: statusUiHandler });
+  const disposeStatusUi = webServer?.register({ kind: "exact", path: "/dsh-bridge/proxy/status-ui", auth: "anonymous", handler: statusUiHandler });
 
   // ---------- DSH 设置页卡片动作：阿里云安全组修复（仅回环 webServer、免鉴权）----------
   // GET ?apply=1 或 POST {"apply":true} → 执行修复（放行新出口 IP 并重启代理）；否则只读对比。
@@ -436,7 +436,7 @@ export function apply(ctx, config) {
       send(500, { ok: false, error: e instanceof Error ? e.message : String(e) });
     }
   };
-  const disposeFixAliyun = webServer?.register({ kind: "exact", path: "/dsh-bridge/proxy/fix-aliyun", handler: fixAliyunHandler });
+  const disposeFixAliyun = webServer?.register({ kind: "exact", path: "/dsh-bridge/proxy/fix-aliyun", auth: "anonymous", handler: fixAliyunHandler });
   // cordis 4 不派发 "dispose" 事件，同样改用 effect 注册销毁回调
   ctx.effect(() => () => {
     disposeStatusUi?.();
