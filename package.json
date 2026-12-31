@@ -52,5 +52,7 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.0"
   },
-  "scripts": {}
+  "scripts": {
+    "compat": "node scripts/dsh-compat.mjs --health /dsh-bridge/proxy/status-ui"
+  }
 }
